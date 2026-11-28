@@ -1,0 +1,65 @@
+name: Build sing-box SRS
+
+on:
+  push:
+    paths:
+      - 'bang.list'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install sing-box
+        run: |
+          VERSION=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | grep -Po '"tag_name": "v\K[^"]*')
+          curl -Lo sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v${VERSION}/sing-box-${VERSION}-linux-amd64.tar.gz"
+          tar -xzf sing-box.tar.gz
+          sudo mv sing-box-${VERSION}-linux-amd64/sing-box /usr/local/bin/
+
+      - name: Convert bang.list to JSON and compile SRS
+        run: |
+          python3 - << 'EOF'
+          import json
+
+          rule = {"domain": [], "domain_suffix": [], "domain_keyword": [], "ip_cidr": []}
+          seen = {k: set() for k in rule}
+          mapping = {
+              "DOMAIN": "domain",
+              "DOMAIN-SUFFIX": "domain_suffix",
+              "DOMAIN-KEYWORD": "domain_keyword",
+              "IP-CIDR": "ip_cidr",
+              "IP-CIDR6": "ip_cidr",
+          }
+
+          with open("bang.list", "r", encoding="utf-8") as f:
+              for line in f:
+                  line = line.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  parts = [p.strip() for p in line.split(",")]
+                  if len(parts) >= 2 and parts[0] in mapping:
+                      key = mapping[parts[0]]
+                      val = parts[1]
+                      if val not in seen[key]:
+                          seen[key].add(val)
+                          rule[key].append(val)
+
+          cleaned_rule = {k: v for k, v in rule.items() if v}
+          with open("bang.json", "w", encoding="utf-8") as f:
+              json.dump({"version": 3, "rules": [cleaned_rule]}, f, ensure_ascii=False, indent=2)
+          EOF
+          sing-box rule-set compile bang.json -o bang.srs
+
+      - name: Commit and Push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bang.json bang.srs
+          git diff --staged --quiet || (git commit -m "chore: update bang.srs" && git push)
